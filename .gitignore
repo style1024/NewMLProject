@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# API Key（絕不上傳至版本控制）
+.api_key
+
+# 記帳資料（個人資料，不上傳）
+records.json
+
+# VS Code
+.vscode/
+
+# 環境
+.env
+*.env
+venv/
+.venv/
