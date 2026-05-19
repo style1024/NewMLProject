@@ -1,6 +1,7 @@
 """
 信用卡帳單辨識系統 - Tkinter GUI 主應用程式
 """
+import os
 import threading
 import tkinter as tk
 import webbrowser
@@ -8,7 +9,15 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional
 
-from config import ALL_EXTENSIONS, API_KEY_FILE, CATEGORIES, CURRENCIES, SUPPORTED_EXTENSIONS
+from config import (
+    ALL_EXTENSIONS,
+    API_KEY_FILE,
+    CATEGORIES,
+    CURRENCIES,
+    PDF_PASSWORD_ENV,
+    PDF_PASSWORD_FILE,
+    SUPPORTED_EXTENSIONS,
+)
 from data_manager import DataManager
 from processor import FileProcessor
 
@@ -57,8 +66,19 @@ def _load_api_key() -> str:
     return API_KEY_FILE.read_text(encoding="utf-8").strip() if API_KEY_FILE.exists() else ""
 
 
+def _load_pdf_password() -> str:
+    env_value = os.getenv(PDF_PASSWORD_ENV, "").strip()
+    if env_value:
+        return env_value
+    return PDF_PASSWORD_FILE.read_text(encoding="utf-8").strip() if PDF_PASSWORD_FILE.exists() else ""
+
+
 def _save_api_key(key: str) -> None:
     API_KEY_FILE.write_text(key, encoding="utf-8")
+
+
+def _save_pdf_password(password: str) -> None:
+    PDF_PASSWORD_FILE.write_text(password, encoding="utf-8")
 
 
 # ─────────────────────────────────────────────
@@ -70,8 +90,8 @@ class SettingsDialog(tk.Toplevel):
 
     def __init__(self, parent: tk.Tk):
         super().__init__(parent)
-        self.title("設定 Gemini API Key")
-        self.geometry("480x200")
+        self.title("設定 API Key / PDF 密碼")
+        self.geometry("480x260")
         self.resizable(False, False)
         self.transient(parent)
         self.grab_set()
@@ -96,6 +116,17 @@ class SettingsDialog(tk.Toplevel):
             command=lambda: self._entry.config(show="" if self._show.get() else "*"),
         ).pack(anchor=tk.W, pady=(3, 0))
 
+        ttk.Label(f, text="PDF 密碼（如檔案有加密）：", font=FONT_BOLD).pack(anchor=tk.W, pady=(10, 0))
+        self._pdf_var = tk.StringVar(value=_load_pdf_password())
+        self._pdf_entry = ttk.Entry(f, textvariable=self._pdf_var, width=55, show="*")
+        self._pdf_entry.pack(fill=tk.X, pady=(4, 0))
+
+        self._show_pdf = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            f, text="顯示 PDF 密碼", variable=self._show_pdf,
+            command=lambda: self._pdf_entry.config(show="" if self._show_pdf.get() else "*"),
+        ).pack(anchor=tk.W, pady=(3, 0))
+
         # 連結
         link = ttk.Label(
             f, text="→ 前往 Google AI Studio 取得 API Key",
@@ -115,6 +146,7 @@ class SettingsDialog(tk.Toplevel):
             messagebox.showwarning("提示", "請輸入 API Key", parent=self)
             return
         _save_api_key(key)
+        _save_pdf_password(self._pdf_var.get().strip())
         self.result = key
         self.destroy()
 
@@ -417,7 +449,7 @@ class BillRecognitionApp(tk.Tk):
         ttk.Button(row, text="瀏覽…", command=self._browse).pack(side=tk.RIGHT)
 
         ttk.Label(
-            lf, text="支援格式：JPG、PNG、BMP、GIF、TIFF、WEBP、PDF、DOCX",
+            lf, text="支援格式：JPG、PNG、BMP、GIF、TIFF、WEBP、PDF、DOCX、XLSX、XLSM",
             foreground=C["text_muted"], font=FONT_SMALL,
         ).pack(anchor=tk.W, pady=(4, 0))
 
@@ -532,6 +564,7 @@ class BillRecognitionApp(tk.Tk):
             ("圖片",          " ".join(f"*{e}" for e in SUPPORTED_EXTENSIONS["images"])),
             ("PDF",            "*.pdf"),
             ("Word 文件",      "*.docx"),
+            ("Excel",          "*.xlsx *.xlsm"),
             ("所有檔案",       "*.*"),
         ]
         path = filedialog.askopenfilename(filetypes=filetypes, title="選擇帳單檔案")
@@ -553,17 +586,19 @@ class BillRecognitionApp(tk.Tk):
                 self._open_settings()
             return
 
+        pdf_password = _load_pdf_password()
+
         self._rec_btn.config(state="disabled")
         self._progress.start(12)
         self._status("辨識中，請稍候…")
 
         def _worker():
             try:
-                proc = FileProcessor(api_key)
+                proc = FileProcessor(api_key, pdf_password)
                 records = proc.process_file(self._selected_file)
                 self.after(0, lambda: self._on_done(records))
             except Exception as exc:
-                self.after(0, lambda: self._on_error(str(exc)))
+                self.after(0, lambda msg=str(exc): self._on_error(msg))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -585,6 +620,13 @@ class BillRecognitionApp(tk.Tk):
     def _on_error(self, msg: str) -> None:
         self._progress.stop()
         self._rec_btn.config(state="normal")
+
+        if "PDF" in msg and "密碼" in msg:
+            if messagebox.askyesno("需要 PDF 密碼", f"{msg}\n\n是否前往設定並重試？"):
+                self._open_settings()
+                self._start_recognition()
+                return
+
         messagebox.showerror(
             "辨識失敗",
             f"發生錯誤：{msg}\n\n請確認：\n1. API Key 是否正確\n2. 網路連線是否正常\n3. 檔案是否損毀",
